@@ -22,6 +22,12 @@ class Config:
     USER_HEARTBEAT_INTERVAL = 120
     # 多线程查询
     QUERY_JOB_THREAD_ENABLED = 0
+    # 下单冷却间隔（秒），避免下单流程失败后连续重复提交订单
+    ORDER_ATTEMPT_INTERVAL = 60
+    # 车票排序优先级：可选 'price'（票价升序）、'left_time'（出发时间升序）、
+    # 'arrive_time'（到达时间升序）、'arrive_before:16:00'（16:00 前到达分组优先）
+    # 按列表顺序依次比较，空列表表示保持 12306 返回顺序
+    TICKET_SORT = []
     # 打码平台账号
     AUTO_CODE_PLATFORM = ''
     #用户打码平台地址

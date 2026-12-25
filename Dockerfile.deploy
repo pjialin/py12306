@@ -1,0 +1,22 @@
+ARG BASE_IMAGE=docker.1ms.run/library/python:3.8-slim
+FROM ${BASE_IMAGE}
+
+ENV TZ=Asia/Shanghai \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /code
+
+# 使用与项目代码兼容的依赖版本（requirements.txt 中 2026 年的 Flask 升级与旧代码不兼容）
+COPY requirements.deploy.txt .
+RUN pip install --no-cache-dir -r requirements.deploy.txt
+
+RUN mkdir -p /data/query /data/user /config
+VOLUME /data
+
+COPY . .
+COPY env.docker.py.example /config/env.py
+
+EXPOSE 8008
+
+CMD ["python", "main.py", "-c", "/config/env.py"]

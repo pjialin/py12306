@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>12306 登录二维码</title>
+  <style>
+    body { font-family: "Microsoft YaHei", sans-serif; background: #f5f6f8; margin: 0; padding: 32px; color: #222; }
+    .card { max-width: 420px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 4px 20px rgba(0,0,0,.08); text-align: center; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { color: #666; font-size: 14px; line-height: 1.6; margin: 8px 0; }
+    img { width: 300px; height: 300px; object-fit: contain; border: 1px solid #eee; border-radius: 8px; margin: 12px 0; image-rendering: pixelated; }
+    #status { color: #1677ff; }
+    .expired { color: #d4380d !important; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>12306 登录二维码</h1>
+    <p>用 12306 手机 App 扫描下面的最新二维码。</p>
+    <img id="qr" alt="登录二维码" src="data/user/qrcode/latest.png">
+    <p id="status">正在加载...</p>
+    <p>二维码约 20 秒过期，页面会自动刷新。登录成功或二维码失效后程序会自动删除旧二维码。</p>
+  </div>
+  <script>
+    const img = document.getElementById('qr');
+    const status = document.getElementById('status');
+    const url = 'data/user/qrcode/latest.png';
+    let count = 0;
+    function refresh() {
+      count += 1;
+      img.src = url + '?t=' + Date.now();
+      status.className = '';
+      status.textContent = '已刷新 ' + count + ' 次（' + new Date().toLocaleTimeString() + '）';
+    }
+    img.onerror = function () {
+      status.className = 'expired';
+      status.textContent = '当前没有二维码（可能已登录成功，或程序未运行）';
+    };
+    img.onload = function () {
+      status.className = '';
+      status.textContent = '二维码已加载（' + new Date().toLocaleTimeString() + '），请尽快扫码';
+    };
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

@@ -226,9 +226,13 @@ class Order:
             self.order_id = order_id
             self.order_did_success()
             return True
+        OrderLog.add_quick_log(OrderLog.MESSAGE_ORDER_ID_NOT_FOUND).flush()
         return False
 
     def order_did_success(self):
+        if not self.order_id:
+            OrderLog.add_quick_log(OrderLog.MESSAGE_ORDER_ID_NOT_FOUND).flush()
+            return False
         OrderLog.print_ticket_did_ordered(self.order_id)
         OrderLog.notification(OrderLog.MESSAGE_ORDER_SUCCESS_NOTIFICATION_TITLE,
                               OrderLog.MESSAGE_ORDER_SUCCESS_NOTIFICATION_CONTENT.format(self.user_ins.user_name))
@@ -406,15 +410,30 @@ class Order:
             """
             # if result.get('isRelogin') == 'Y': # 重新登录 TODO
 
-            ticket = result.get('data.ticket').split(',')  # 余票列表
+            ticket_raw = result.get('data.ticket') or ''
+            ticket = str(ticket_raw).split(',') if ticket_raw else []  # 余票列表
             # 这里可以判断 是真实是 硬座还是无座，避免自动分配到无座
-            ticket_number = ticket[0]  # 余票
-            if ticket_number != '充足' and int(ticket_number) <= 0:
-                if self.query_ins.current_seat == SeatType.NO_SEAT:  # 允许无座
-                    ticket_number = ticket[1]
-                if not int(ticket_number):  # 跳过无座
-                    OrderLog.add_quick_log(OrderLog.MESSAGE_GET_QUEUE_INFO_NO_SEAT).flush()
-                    return False
+            ticket_number = ticket[0].strip() if ticket else ''
+            if not ticket_number:
+                # 新版接口有时不返回 ticket 字段，此时以 op_2（排队人数是否超过余票）为准
+                OrderLog.add_quick_log('排队接口未返回余票字段，按 op_2 判断排队结果').flush()
+                ticket_number = '未知'
+            elif ticket_number != '充足':
+                try:
+                    ticket_number_int = int(ticket_number)
+                except (TypeError, ValueError):
+                    OrderLog.add_quick_log('排队接口返回异常，余票字段无法解析: {}'.format(str(result)[:800])).flush()
+                    ticket_number_int = 0
+                if ticket_number_int <= 0:
+                    if self.query_ins.current_seat == SeatType.NO_SEAT and len(ticket) > 1:  # 允许无座
+                        ticket_number = ticket[1].strip()
+                        try:
+                            ticket_number_int = int(ticket_number)
+                        except (TypeError, ValueError):
+                            ticket_number_int = 0
+                    if not ticket_number_int:  # 跳过无座
+                        OrderLog.add_quick_log(OrderLog.MESSAGE_GET_QUEUE_INFO_NO_SEAT).flush()
+                        return False
 
             if result.get('data.op_2') == 'true':
                 OrderLog.add_quick_log(OrderLog.MESSAGE_GET_QUEUE_LESS_TICKET).flush()

@@ -176,6 +176,7 @@ class UserJob:
                 result_code = int(result.get('result_code'))
             except Exception:
                 if time_int() - last_time > 300:
+                    self.remove_qrcode(png_path)
                     last_time = time_int()
                     image_uuid, png_path = self.download_code()
                 continue
@@ -187,18 +188,13 @@ class UserJob:
             elif result_code == 2:
                 break
             elif result_code == 3:
-                try:
-                    os.remove(png_path)
-                except Exception as e:
-                    UserLog.add_quick_log('无法删除文件: {}'.format(e)).flush()
+                self.remove_qrcode(png_path)
                 image_uuid, png_path = self.download_code()
             if time_int() - last_time > 300:
+                self.remove_qrcode(png_path)
                 last_time = time_int()
                 image_uuid, png_path = self.download_code()
-        try:
-            os.remove(png_path)
-        except Exception as e:
-            UserLog.add_quick_log('无法删除文件: {}'.format(e)).flush()
+        self.remove_qrcode(png_path)
 
         self.session.get(API_USER_LOGIN, allow_redirects=True)
         new_tk = self.auth_uamtk()
@@ -207,6 +203,19 @@ class UserJob:
         self.session.get(API_USER_LOGIN, allow_redirects=True)
         self.login_did_success()
         return True
+
+    def remove_qrcode(self, png_path=None):
+        """删除已过期/已使用的二维码，latest.png 始终只保留当前这一张"""
+        qrcode_dir = path.normpath(Config().USER_DATA_DIR + '/qrcode')
+        targets = [path.join(qrcode_dir, 'latest.png')]
+        if png_path:
+            targets.append(png_path)
+        for target in targets:
+            try:
+                if path.exists(target):
+                    os.remove(target)
+            except Exception as e:
+                UserLog.add_quick_log('无法删除文件: {}'.format(e)).flush()
 
     def login2(self):
         data = {
@@ -263,12 +272,26 @@ class UserJob:
                 with open(png_path, 'wb') as file:
                     file.write(img_bytes)
                     file.close()
+                qrcode_dir = path.normpath(Config().USER_DATA_DIR + '/qrcode')
+                latest_path = path.join(qrcode_dir, 'latest.png')
+                with open(latest_path, 'wb') as file:
+                    file.write(img_bytes)
+                    file.close()
+                # 清理旧二维码，只保留当前二维码和 latest.png
+                for name in os.listdir(qrcode_dir):
+                    old_path = path.join(qrcode_dir, name)
+                    if name.endswith('.png') and old_path not in (png_path, latest_path):
+                        try:
+                            os.remove(old_path)
+                        except Exception:
+                            pass
                 if os.name == 'nt':
                     os.startfile(png_path)
                 else:
                     print_qrcode(png_path)
-                UserLog.add_log(UserLog.MESSAGE_QRCODE_DOWNLOADED.format(png_path)).flush()
-                Notification.send_email_with_qrcode(Config().EMAIL_RECEIVER, '你有新的登录二维码啦!', png_path)
+                UserLog.add_log(UserLog.MESSAGE_QRCODE_DOWNLOADED.format(latest_path)).flush()
+                if Config().EMAIL_ENABLED:
+                    Notification.send_email_with_qrcode(Config().EMAIL_RECEIVER, '你有新的登录二维码啦!', png_path)
                 self.retry_count = 0
                 return result.get('uuid'), png_path
             raise KeyError('获取二维码失败: {}'.format(result.get('result_message')))
@@ -322,66 +345,38 @@ class UserJob:
     def request_device_id(self, force_renew = False):
         """
         获取加密后的浏览器特征 ID
+        优先使用配置中的浏览器 Cookie；官方接口失败时跳过，避免无限递归阻塞启动
         :return:
         """
+        if Config().is_cache_rail_id_enabled():
+            self.session.cookies.update({
+                'RAIL_EXPIRATION': Config().RAIL_EXPIRATION,
+                'RAIL_DEVICEID': Config().RAIL_DEVICEID,
+            })
+            return
         # 判断cookie 是否过期，未过期可以不必下载
         expire_time =  self.session.cookies.get('RAIL_EXPIRATION')
         if not force_renew and expire_time and int(expire_time) - time_int_ms() > 0:
             return
-        if 'pjialin' not in API_GET_BROWSER_DEVICE_ID:
-            return self.request_device_id2()
-        response = self.session.get(API_GET_BROWSER_DEVICE_ID)
-        if response.status_code == 200:
-            try:
-                result = json.loads(response.text)
-                headers = {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.61 Safari/537.36"
-                }
-                self.session.headers.update(headers)
-                response = self.session.get(base64.b64decode(result['id']).decode())
-                if response.text.find('callbackFunction') >= 0:
-                    result = response.text[18:-2]
-                result = json.loads(result)
-                if not Config().is_cache_rail_id_enabled():
-                   self.session.cookies.update({
-                       'RAIL_EXPIRATION': result.get('exp'),
-                       'RAIL_DEVICEID': result.get('dfp'),
-                   })
-                else:
-                   self.session.cookies.update({
-                       'RAIL_EXPIRATION': Config().RAIL_EXPIRATION,
-                       'RAIL_DEVICEID': Config().RAIL_DEVICEID,
-                   })
-            except Exception:
-                return self.request_device_id()
-        else:
-            return self.request_device_id()
+        self.request_device_id2()
 
     def request_device_id2(self):
         headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.61 Safari/537.36"
         }
         self.session.headers.update(headers)
-        response = self.session.get(API_GET_BROWSER_DEVICE_ID)
-        if response.status_code == 200:
-            try:
+        try:
+            response = self.session.get(API_GET_BROWSER_DEVICE_ID)
+            if response.status_code == 200:
                 if response.text.find('callbackFunction') >= 0:
                     result = response.text[18:-2]
                     result = json.loads(result)
-                    if not Config().is_cache_rail_id_enabled():
-                       self.session.cookies.update({
-                           'RAIL_EXPIRATION': result.get('exp'),
-                           'RAIL_DEVICEID': result.get('dfp'),
-                       })
-                    else:
-                       self.session.cookies.update({
-                           'RAIL_EXPIRATION': Config().RAIL_EXPIRATION,
-                           'RAIL_DEVICEID': Config().RAIL_DEVICEID,
-                       })
-            except Exception:
-                return self.request_device_id2()
-        else:
-            return self.request_device_id2()
+                    self.session.cookies.update({
+                        'RAIL_EXPIRATION': result.get('exp'),
+                        'RAIL_DEVICEID': result.get('dfp'),
+                    })
+        except Exception:
+            pass
 
     def login_did_success(self):
         """
@@ -517,7 +512,9 @@ class UserJob:
         if result.get('data.normal_passengers'):
             self.passengers = result.get('data.normal_passengers')
             # 将乘客写入到文件
-            with open(Config().USER_PASSENGERS_FILE % self.user_name, 'w', encoding='utf-8') as f:
+            passenger_file = Config().USER_PASSENGERS_FILE % self.user_name
+            os.makedirs(path.dirname(passenger_file), exist_ok=True)
+            with open(passenger_file, 'w', encoding='utf-8') as f:
                 f.write(json.dumps(self.passengers, indent=4, ensure_ascii=False))
             return self.passengers
         else:
@@ -600,30 +597,118 @@ class UserJob:
 
         return results
 
-    def request_init_dc_page(self):
+    @staticmethod
+    def extract_js_object(html, name):
+        """从页面中截取指定 JS 变量赋值的对象字面量（花括号配对，忽略字符串内花括号）"""
+        match = re.search(r'(?:var\s+)?' + re.escape(name) + r'\s*=\s*', html)
+        if not match:
+            return None
+        start = html.find('{', match.end())
+        if start < 0:
+            return None
+        depth = 0
+        quote = None
+        escaped = False
+        for i in range(start, len(html)):
+            ch = html[i]
+            if quote:
+                if escaped:
+                    escaped = False
+                elif ch == '\\':
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+            else:
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == '{':
+                    depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if depth == 0:
+                        return html[start:i + 1]
+        return None
+
+    @staticmethod
+    def parse_js_object(raw):
+        """解析 JS 对象字面量，兼容单引号和非标准转义"""
+        if not raw:
+            return None
+        errors = []
+        try:
+            return json.loads(raw.replace("'", '"'))
+        except Exception as e:
+            errors.append('json: {}'.format(e))
+        try:
+            import demjson3
+            return demjson3.decode(raw, strict=False)
+        except Exception as e:
+            errors.append('demjson: {}'.format(e))
+        raise ValueError('；'.join(errors))
+
+    def dump_init_dc_debug(self, html, form_raw='', order_raw=''):
+        debug_dir = path.normpath(Config().USER_DATA_DIR + '/order_debug')
+        try:
+            os.makedirs(debug_dir, exist_ok=True)
+            ts = time_int()
+            with open(path.join(debug_dir, '%d_init_dc.html' % ts), 'w', encoding='utf-8') as f:
+                f.write(html)
+            if form_raw:
+                with open(path.join(debug_dir, '%d_form.txt' % ts), 'w', encoding='utf-8') as f:
+                    f.write(form_raw)
+            if order_raw:
+                with open(path.join(debug_dir, '%d_order.txt' % ts), 'w', encoding='utf-8') as f:
+                    f.write(order_raw)
+            OrderLog.add_quick_log('确认页调试数据已保存到: {}'.format(debug_dir)).flush()
+        except Exception as e:
+            OrderLog.add_quick_log('保存确认页调试数据失败: {}'.format(e)).flush()
+
+    def request_init_dc_page(self, retries=3, retry_interval=1):
         """
         请求下单页面 拿到 token
+        解析失败时短暂重试并打印原因，避免静默失败后连续重复下单
         :return:
         """
-        data = {'_json_att': ''}
-        response = self.session.post(API_INITDC_URL, data)
-        html = response.text
-        token = re.search(r'var globalRepeatSubmitToken = \'(.+?)\'', html)
-        form = re.search(r'var ticketInfoForPassengerForm *= *(\{.+\})', html)
-        order = re.search(r'var orderRequestDTO *= *(\{.+\})', html)
-        # 系统忙，请稍后重试
-        if html.find('系统忙，请稍后重试') != -1:
-            OrderLog.add_quick_log(OrderLog.MESSAGE_REQUEST_INIT_DC_PAGE_FAIL).flush()  # 重试无用，直接跳过
-            return False, False, html
-        try:
-            self.global_repeat_submit_token = token.groups()[0]
-            self.ticket_info_for_passenger_form = json.loads(form.groups()[0].replace("'", '"'))
-            self.order_request_dto = json.loads(order.groups()[0].replace("'", '"'))
-        except Exception:
-            return False, False, html  # TODO Error
+        html = ''
+        for attempt in range(1, retries + 1):
+            time.sleep(retry_interval)
+            data = {'_json_att': ''}
+            response = self.session.post(API_INITDC_URL, data)
+            html = response.text
+            status_code = response.status_code
+            token = re.search(r"(?:var\s+)?globalRepeatSubmitToken\s*=\s*['\"]([^'\"]+)['\"]", html)
+            form_raw = self.extract_js_object(html, 'ticketInfoForPassengerForm')
+            order_raw = self.extract_js_object(html, 'orderRequestDTO')
+            reason = ''
+            if status_code != 200:
+                reason = 'HTTP {}'.format(status_code)
+            elif html.find('系统忙，请稍后重试') != -1:
+                reason = '系统忙，请稍后重试'
+            elif not token or not form_raw:
+                reason = '关键字段缺失 token={} form={}'.format(bool(token), bool(form_raw))
+            else:
+                try:
+                    self.global_repeat_submit_token = token.group(1)
+                    self.ticket_info_for_passenger_form = self.parse_js_object(form_raw)
+                    if not self.ticket_info_for_passenger_form:
+                        raise ValueError('ticketInfoForPassengerForm 为空')
+                except Exception as e:
+                    reason = 'ticketInfoForPassengerForm 解析失败: {}'.format(e)
+                    self.dump_init_dc_debug(html, form_raw, order_raw)
+                else:
+                    if order_raw:
+                        try:
+                            self.order_request_dto = self.parse_js_object(order_raw)
+                        except Exception as e:
+                            self.order_request_dto = None
+                            OrderLog.add_quick_log('orderRequestDTO 解析失败，已忽略: {}'.format(e)).flush()
+                    slide_val = re.search(r"if_check_slide_passcode[^=]*=\s*['\"]?(\d)['\"]?", html)
+                    is_slide = bool(slide_val) and int(slide_val.group(1)) == 1
+                    return True, is_slide, html
 
-        slide_val = re.search(r"var if_check_slide_passcode.*='(\d?)'", html)
-        is_slide = False
-        if slide_val:
-            is_slide = int(slide_val[1]) == 1
-        return True, is_slide, html
+            title_match = re.search(r'<title>(.*?)</title>', html, re.S)
+            title = title_match.group(1).strip() if title_match else '未知'
+            OrderLog.add_quick_log(
+                '下单确认页获取失败(第 {}/{} 次): HTTP={}, 页面长度={}, 标题={}, 原因={}'.format(
+                    attempt, retries, status_code, len(html), title, reason)).flush()
+        return False, False, html

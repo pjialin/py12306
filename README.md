@@ -1,6 +1,8 @@
 # 🚂 py12306 购票助手
 分布式，多账号，多任务购票
 
+> 本仓库是基于上游 `master` 的本地 Docker 部署改进版，包含 Python 3.8 兼容依赖、设备 ID 接口修复、扫码登录二维码页面、下单保护和车票排序等功能。使用 Docker 部署请看 [deploy/README.md](deploy/README.md)。
+
 ## Features
 - [x] 多日期查询余票
 - [x] 自动打码下单
@@ -156,4 +158,3 @@ QQ 交流群 [780289875](https://jq.qq.com/?_wv=1027&k=5PgzDwV)，TG 群 [Py1230
 ## License
 
 [Apache License.](https://github.com/pjialin/py12306/blob/master/LICENSE)
-

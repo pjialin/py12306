@@ -1,0 +1,29 @@
+services:
+  py12306:
+    build:
+      context: ..
+      dockerfile: Dockerfile.deploy
+    image: py12306:latest
+    container_name: py12306
+    restart: unless-stopped
+    ports:
+      # 默认只监听本机；如需局域网/公网访问，改成 "8008:8008"
+      - "127.0.0.1:8008:8008"
+    volumes:
+      # 配置文件目录，修改 env.py 后程序会自动热加载
+      - ./config:/config
+      # 运行数据（登录 Cookie、乘客信息、二维码、日志）
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
