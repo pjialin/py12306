@@ -7,3 +7,8 @@ env.py
 env.slave.py
 env.docker.py
 docker-compose.yml
+
+# 本地部署配置与运行数据（只提交脱敏模板）
+/deploy/config/env.py
+/deploy/data/
+!/deploy/docker-compose.yml

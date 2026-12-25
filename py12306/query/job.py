@@ -45,6 +45,7 @@ class Job:
     passengers = []
     allow_less_member = False
     retry_time = 3
+    last_order_attempt = 0
 
     interval = {}
     interval_additional = 0
@@ -67,6 +68,25 @@ class Job:
     INDEX_ARRIVE_TIME = 9
 
     max_buy_time = 32
+
+    # yp_info_new 字段中的席别代码
+    PRICE_SEAT_CODES = {
+        '特等座': 'P',
+        '商务座': '9',
+        '优选一等座': 'D',
+        '一等座': 'M',
+        '二等座': 'O',
+        '二等包座': 'S',
+        '高级软卧': '6',
+        '高级动卧': 'A',
+        '软卧': '4',
+        '一等卧': 'I',
+        '动卧': 'F',
+        '硬卧': '3',
+        '二等卧': 'J',
+        '软座': '2',
+        '硬座': '1',
+    }
 
     def __init__(self, info, query):
         self.cluster = Cluster()
@@ -186,6 +206,7 @@ class Job:
         results = self.get_results(response)
         if not results:
             return False
+        results = self.sort_results(results)
         for result in results:
             self.ticket_info = ticket_info = result.split('|')
             if not self.is_trains_number_valid():  # 车次是否有效
@@ -197,6 +218,125 @@ class Job:
                 Config.SEAT_TYPES.values())  # 未设置 则所有可用 TODO  合法检测
             self.handle_seats(allow_seats, ticket_info)
             if not self.is_alive: return
+
+    @classmethod
+    def get_ticket_prices(cls, ticket_info):
+        """从余票行的 yp_info_new 解析实际执行票价，返回 (有座价格, 无座价格)"""
+        prices = {}
+        no_seat_prices = {}
+        if len(ticket_info) <= 39:
+            return prices, no_seat_prices
+        yp_info = ticket_info[39] or ''
+        for i in range(0, len(yp_info), 10):
+            chunk = yp_info[i:i + 10]
+            if len(chunk) < 10:
+                break
+            code = chunk[0]
+            try:
+                price = int(chunk[1:6]) / 10.0
+                flag = int(chunk[6:10])
+            except (TypeError, ValueError):
+                continue
+            if flag >= 3000:  # 无座
+                no_seat_prices.setdefault(code, price)
+            else:
+                prices.setdefault(code, price)
+        return prices, no_seat_prices
+
+    @classmethod
+    def get_price_of_seat(cls, seat, prices, no_seat_prices):
+        if seat == '无座':
+            if no_seat_prices:
+                return min(no_seat_prices.values())
+            for fallback in ('硬座', '二等座'):
+                code = cls.PRICE_SEAT_CODES.get(fallback)
+                if code in prices:
+                    return prices[code]
+            return None
+        code = cls.PRICE_SEAT_CODES.get(seat)
+        if not code:
+            return None
+        if code in prices:
+            return prices[code]
+        return no_seat_prices.get(code)
+
+    def get_ticket_sort_price(self, ticket_info):
+        """取该车次在配置坐席顺序中第一个有票坐席的票价"""
+        allow_seats = self.allow_seats if self.allow_seats else list(Config.SEAT_TYPES.keys())
+        prices, no_seat_prices = self.get_ticket_prices(ticket_info)
+        for seat in allow_seats:
+            seat_index = Config.SEAT_TYPES.get(seat)
+            if seat_index is None or seat_index >= len(ticket_info):
+                continue
+            if not self.is_has_ticket_by_seat(ticket_info[seat_index]):
+                continue
+            price = self.get_price_of_seat(seat, prices, no_seat_prices)
+            if price is not None:
+                return price
+        return None
+
+    @staticmethod
+    def get_ticket_departure_minutes(ticket_info):
+        if len(ticket_info) <= 8:
+            return 24 * 60 + 1
+        try:
+            hour, minute = ticket_info[8].split(':')[:2]
+            return int(hour) * 60 + int(minute)
+        except (TypeError, ValueError):
+            return 24 * 60 + 1
+
+    @staticmethod
+    def parse_time_minutes(value):
+        try:
+            hour, minute = str(value).strip().split(':')[:2]
+            return int(hour) * 60 + int(minute)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def get_ticket_arrival_minutes(cls, ticket_info):
+        """返回相对出发日 00:00 的到达分钟数，跨天车次会大于 1440"""
+        departure = cls.get_ticket_departure_minutes(ticket_info)
+        duration = cls.parse_time_minutes(ticket_info[10]) if len(ticket_info) > 10 else None
+        if departure < 24 * 60 and duration is not None:
+            return departure + duration
+        arrival = cls.parse_time_minutes(ticket_info[9]) if len(ticket_info) > 9 else None
+        if arrival is None:
+            return 24 * 60 + 1
+        if arrival < departure:
+            arrival += 24 * 60
+        return arrival
+
+    def sort_results(self, results):
+        """按配置的 TICKET_SORT 排序，未配置时保持 12306 原始顺序"""
+        sort_keys = getattr(Config(), 'TICKET_SORT', []) or []
+        if not sort_keys:
+            return results
+
+        def sort_key(result):
+            info = result.split('|')
+            values = []
+            for key in sort_keys:
+                if key == 'price':
+                    price = self.get_ticket_sort_price(info)
+                    values.append(price if price is not None else float('inf'))
+                elif key == 'left_time':
+                    values.append(self.get_ticket_departure_minutes(info))
+                elif key == 'arrive_time':
+                    values.append(self.get_ticket_arrival_minutes(info))
+                elif key.startswith('arrive_before:'):
+                    target = self.parse_time_minutes(key.split(':', 1)[1])
+                    arrival = self.get_ticket_arrival_minutes(info)
+                    values.append(0 if target is not None and arrival < target else 1)
+                else:
+                    values.append(0)
+            return tuple(values)
+
+        try:
+            return sorted(results, key=sort_key)
+        except Exception as e:
+            QueryLog.add_quick_log('车票排序失败，保持原始顺序: {}'.format(e)).flush()
+            return results
 
     def handle_seats(self, allow_seats, ticket_info):
         for seat in allow_seats:  # 检查座位是否有票
@@ -250,9 +390,19 @@ class Job:
                 Event().job_destroy({'name': self.job_name})
 
     def do_order(self, user):
-        self.check_passengers()
-        order = Order(user=user, query=self)
-        return order.order()
+        # 下单冷却：避免确认页/排队等后续步骤失败时，紧接着换下一趟车重复提交
+        if time_int() - self.last_order_attempt < Config().ORDER_ATTEMPT_INTERVAL:
+            return False
+        try:
+            self.check_passengers()
+            order = Order(user=user, query=self)
+            return order.order()
+        except Exception as e:
+            import traceback
+            QueryLog.add_quick_log('下单流程异常: {}\n{}'.format(e, traceback.format_exc())).flush()
+            return False
+        finally:
+            self.last_order_attempt = time_int()
 
     def get_results(self, response):
         """

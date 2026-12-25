@@ -122,61 +122,37 @@ class Query:
     def request_device_id(self, force_renew = False):
         """
         获取加密后的浏览器特征 ID
+        优先使用配置中的浏览器 Cookie；官方接口失败时跳过，避免无限递归阻塞启动
         :return:
         """
+        if Config().is_cache_rail_id_enabled():
+            self.session.cookies.update({
+                'RAIL_EXPIRATION': Config().RAIL_EXPIRATION,
+                'RAIL_DEVICEID': Config().RAIL_DEVICEID,
+            })
+            return
         expire_time =  self.session.cookies.get('RAIL_EXPIRATION')
         if not force_renew and expire_time and int(expire_time) - time_int_ms() > 0:
             return
-        if 'pjialin' not in API_GET_BROWSER_DEVICE_ID:
-            return self.request_device_id2()
-        response = self.session.get(API_GET_BROWSER_DEVICE_ID)
-        if response.status_code == 200:
-            try:
-                result = json.loads(response.text)
-                response = self.session.get(b64decode(result['id']).decode())
-                if response.text.find('callbackFunction') >= 0:
-                    result = response.text[18:-2]
-                result = json.loads(result)
-                if not Config().is_cache_rail_id_enabled():
-                    self.session.cookies.update({
-                        'RAIL_EXPIRATION': result.get('exp'),
-                        'RAIL_DEVICEID': result.get('dfp'),
-                    })
-                else:
-                    self.session.cookies.update({
-                        'RAIL_EXPIRATION': Config().RAIL_EXPIRATION,
-                        'RAIL_DEVICEID': Config().RAIL_DEVICEID,
-                    })
-            except Exception:
-                return self.request_device_id()
-        else:
-            return self.request_device_id()
+        self.request_device_id2()
 
     def request_device_id2(self):
         headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.61 Safari/537.36"
         }
         self.session.headers.update(headers)
-        response = self.session.get(API_GET_BROWSER_DEVICE_ID)
-        if response.status_code == 200:
-            try:
+        try:
+            response = self.session.get(API_GET_BROWSER_DEVICE_ID)
+            if response.status_code == 200:
                 if response.text.find('callbackFunction') >= 0:
                     result = response.text[18:-2]
                     result = json.loads(result)
-                    if not Config().is_cache_rail_id_enabled():
-                       self.session.cookies.update({
-                           'RAIL_EXPIRATION': result.get('exp'),
-                           'RAIL_DEVICEID': result.get('dfp'),
-                       })
-                    else:
-                       self.session.cookies.update({
-                           'RAIL_EXPIRATION': Config().RAIL_EXPIRATION,
-                           'RAIL_DEVICEID': Config().RAIL_DEVICEID,
-                       })
-            except Exception:
-                return self.request_device_id2()
-        else:
-            return self.request_device_id2()
+                    self.session.cookies.update({
+                        'RAIL_EXPIRATION': result.get('exp'),
+                        'RAIL_DEVICEID': result.get('dfp'),
+                    })
+        except Exception:
+            pass
 
     @classmethod
     def wait_for_ready(cls):
